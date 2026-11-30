@@ -22,29 +22,60 @@ st.set_page_config(
 st.markdown("""
 <style>
     .block-container {
-        padding-top: 2rem;
+        max-width: 1500px;
+        padding-top: 1.6rem;
         padding-bottom: 3rem;
     }
 
     [data-testid="stMetric"] {
-        background: rgba(128, 128, 128, 0.08);
-        padding: 18px;
-        border-radius: 12px;
-        border: 1px solid rgba(128,128,128,0.18);
-    }
-
-    .section-title {
-        font-size: 23px;
-        font-weight: 700;
-        margin-top: 15px;
-        margin-bottom: 15px;
-    }
-
-    .profile-card {
-        padding: 20px;
+        background: #ffffff;
+        padding: 18px 20px;
         border-radius: 14px;
-        background: rgba(128,128,128,0.08);
-        border: 1px solid rgba(128,128,128,0.2);
+        border: 1px solid #dbeafe;
+        box-shadow: 0 2px 8px rgba(30, 64, 175, 0.06);
+    }
+
+    [data-testid="stMetricLabel"] p {
+        color: #475569;
+        font-weight: 600;
+    }
+
+    [data-testid="stMetricValue"] {
+        color: #1d4ed8;
+    }
+
+    [data-testid="stSidebar"] {
+        background: #eff6ff;
+        border-right: 1px solid #dbeafe;
+    }
+
+    [data-testid="stTabs"] button[role="tab"] {
+        color: #475569;
+        font-weight: 600;
+    }
+
+    [data-testid="stTabs"] button[aria-selected="true"] {
+        color: #1d4ed8;
+    }
+
+    [data-testid="stAlert"] {
+        border-radius: 12px;
+    }
+
+    h1, h2, h3 {
+        color: #172554;
+        letter-spacing: -0.02em;
+    }
+
+    div.stButton > button, div.stDownloadButton > button {
+        border-radius: 9px;
+        font-weight: 600;
+    }
+
+    [data-testid="stDataFrame"] {
+        border: 1px solid #dbeafe;
+        border-radius: 12px;
+        overflow: hidden;
     }
 </style>
 """, unsafe_allow_html=True)
@@ -354,6 +385,7 @@ with tab1:
     if at_risk.empty:
         st.success("No students meet the current at-risk rules.")
     else:
+        st.error(f"{len(at_risk)} student(s) need attention under the current risk rules.")
         st.dataframe(at_risk[["Name", "USN", "Average", "Attendance", "Risk Reasons"]], use_container_width=True, hide_index=True)
 
     left, right = st.columns(2)
@@ -400,7 +432,9 @@ with tab1:
             names="Result",
             values="Count",
             hole=0.55,
-            title="Pass / Fail Distribution"
+            title="Pass / Fail Distribution",
+            color="Result",
+            color_discrete_map={"PASS": "#2563EB", "FAIL": "#DC2626"}
         )
 
         st.plotly_chart(fig, use_container_width=True)
@@ -502,6 +536,7 @@ with tab1:
         y="Average",
         size="Total",
         color="Result",
+        color_discrete_map={"PASS": "#2563EB", "FAIL": "#DC2626"},
         hover_name="Name",
         hover_data=["USN", "Rank"],
         title="Attendance vs Academic Average"

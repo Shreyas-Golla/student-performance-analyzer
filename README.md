@@ -3,6 +3,8 @@
 
 A Streamlit dashboard that analyzes student marks and attendance, highlights students who may need support, and creates a readable class summary.
 
+The dashboard uses a light theme with blue accents for navigation and passing results, and red accents for failures and at-risk alerts.
+
 ## Features
 
 - Calculate total and average marks.
