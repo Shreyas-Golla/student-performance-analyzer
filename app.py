@@ -352,7 +352,7 @@ if has_term_history and len(term_order) >= 2:
                 student_history["_term_position"], student_history["Average"], 1
             )[0]
             if slope < -0.1:
-                declining.append(str(student_history["Name"].iloc[-1]))
+                declining_students.append.append(str(student_history["Name"].iloc[-1]))
 
 attendance_average = students["Attendance"].mean()
 
