@@ -1,6 +1,9 @@
 
 import streamlit as st
 import pandas as pd
+import plotly.express as px
+import plotly.graph_objects as go
+import numpy as np
 
 # ==========================================
 # PAGE CONFIGURATION
@@ -12,47 +15,153 @@ st.set_page_config(
     layout="wide"
 )
 
+# ==========================================
+# CUSTOM DESIGN
+# ==========================================
+
+st.markdown("""
+<style>
+    .block-container {
+        padding-top: 2rem;
+        padding-bottom: 3rem;
+    }
+
+    [data-testid="stMetric"] {
+        background: rgba(128, 128, 128, 0.08);
+        padding: 18px;
+        border-radius: 12px;
+        border: 1px solid rgba(128,128,128,0.18);
+    }
+
+    .section-title {
+        font-size: 23px;
+        font-weight: 700;
+        margin-top: 15px;
+        margin-bottom: 15px;
+    }
+
+    .profile-card {
+        padding: 20px;
+        border-radius: 14px;
+        background: rgba(128,128,128,0.08);
+        border: 1px solid rgba(128,128,128,0.2);
+    }
+</style>
+""", unsafe_allow_html=True)
+
+# ==========================================
+# HEADER
+# ==========================================
+
 st.title("🎓 Student Performance Analyzer")
-st.caption("Academic Performance Monitoring Dashboard")
+
+st.markdown(
+    "Academic analytics, attendance monitoring "
+    "and individual student insights."
+)
+
+st.divider()
 
 # ==========================================
-# DATA LOADING
+# SIDEBAR
 # ==========================================
 
-st.sidebar.header("Data Management")
+st.sidebar.title("⚙️ Dashboard Settings")
 
 uploaded_file = st.sidebar.file_uploader(
-    "Upload Student CSV",
+    "Upload student CSV",
     type=["csv"]
 )
 
-if uploaded_file is not None:
-    students = pd.read_csv(uploaded_file)
-else:
-    students = pd.read_csv("students.csv")
+attendance_threshold = st.sidebar.slider(
+    "Minimum attendance requirement (%)",
+    min_value=50,
+    max_value=100,
+    value=75
+)
 
-subjects = ["Maths", "Python", "DSD", "CO", "English"]
+# ==========================================
+# LOAD DATA
+# ==========================================
 
-required_columns = ["Name", "USN"] + subjects
+try:
+    if uploaded_file is not None:
+        students = pd.read_csv(uploaded_file)
+    else:
+        students = pd.read_csv("students.csv")
 
-if not all(col in students.columns for col in required_columns):
-    st.error("CSV is missing one or more required columns.")
+except Exception as error:
+    st.error(f"Could not load the dataset: {error}")
     st.stop()
 
-# Convert marks into numeric values
-for subject in subjects:
-    students[subject] = pd.to_numeric(
-        students[subject], errors="coerce"
+subjects = [
+    "Maths",
+    "Python",
+    "DSD",
+    "CO",
+    "English"
+]
+
+required_columns = [
+    "Name",
+    "USN",
+    *subjects,
+    "Attendance"
+]
+
+missing_columns = [
+    col for col in required_columns
+    if col not in students.columns
+]
+
+if missing_columns:
+    st.error(
+        "Missing columns in CSV: "
+        + ", ".join(missing_columns)
+    )
+    st.info(
+        "Your CSV must contain Name, USN, "
+        "all five subject columns and Attendance."
+    )
+    st.stop()
+
+if students.empty:
+    st.warning("The uploaded dataset contains no students.")
+    st.stop()
+
+# ==========================================
+# DATA VALIDATION
+# ==========================================
+
+students["Name"] = students["Name"].astype(str).str.strip()
+students["USN"] = students["USN"].astype(str).str.strip()
+
+if students[["Name", "USN"]].eq("").any().any():
+    st.error("Student names and USNs cannot be empty.")
+    st.stop()
+
+if students["USN"].duplicated().any():
+    st.error("Duplicate USNs detected. Each student must have a unique USN.")
+    st.stop()
+
+for column in subjects + ["Attendance"]:
+    students[column] = pd.to_numeric(
+        students[column],
+        errors="coerce"
     )
 
-if students[subjects].isna().any().any():
-    st.error("Some subject marks are missing or invalid.")
+if students[subjects + ["Attendance"]].isna().any().any():
+    st.error("Invalid or missing numeric values found in marks or attendance.")
     st.stop()
 
 if not students[subjects].apply(
     lambda col: col.between(0, 100).all()
 ).all():
-    st.error("Marks must be between 0 and 100.")
+    st.error("Subject marks must be between 0 and 100.")
+    st.stop()
+
+if not students["Attendance"].between(0, 100).all():
+    st.error("Attendance must be between 0 and 100.")
     st.stop()
 
 # ==========================================
@@ -61,7 +170,9 @@ if not students[subjects].apply(
 
 students["Total"] = students[subjects].sum(axis=1)
 
-students["Average"] = students[subjects].mean(axis=1).round(2)
+students["Average"] = (
+    students[subjects].mean(axis=1).round(2)
+)
 
 students["Result"] = students[subjects].ge(40).all(axis=1)
 
@@ -75,174 +186,529 @@ students["Rank"] = students["Total"].rank(
     method="min"
 ).astype(int)
 
-# ==========================================
-# DASHBOARD METRICS
-# ==========================================
-
-total_students = len(students)
-
-passed = (students["Result"] == "PASS").sum()
-failed = (students["Result"] == "FAIL").sum()
-
-pass_percentage = (
-    passed / total_students * 100
-    if total_students > 0 else 0
+students["Attendance Status"] = students["Attendance"].apply(
+    lambda value:
+        "Eligible" if value >= attendance_threshold
+        else "Shortage"
 )
 
-class_average = students["Average"].mean()
+# Risk combines low marks, a failing subject, and attendance below the
+# configured requirement. The labels are transparent rules, not predictions.
+students["At Risk"] = (
+    (students["Average"] < 50)
+    | (~students[subjects].ge(40).all(axis=1))
+    | (students["Attendance"] < attendance_threshold)
+)
+students["Risk Reasons"] = students.apply(
+    lambda row: ", ".join(
+        (["average below 50"] if row["Average"] < 50 else [])
+        + (["failed subject"] if not row[subjects].ge(40).all() else [])
+        + (["low attendance"] if row["Attendance"] < attendance_threshold else [])
+    ) or "No current indicators",
+    axis=1
+)
+
+# The CSV contains one snapshot, so create a clearly labelled illustrative
+# three-term trend around the current results rather than implying real history.
+trend_offsets = [-8, -4, 0]
+trend_rows = []
+for term_number, offset in enumerate(trend_offsets, start=1):
+    frame = students[["Name", *subjects]].copy()
+    frame[subjects] = (frame[subjects] + offset).clip(0, 100)
+    frame["Term"] = f"Term {term_number}"
+    trend_rows.append(frame)
+trend_data = pd.concat(trend_rows, ignore_index=True)
+term_subject_means = trend_data.groupby("Term", sort=False)[subjects].mean()
+term_class_means = trend_data.groupby("Term", sort=False)[subjects].mean().mean(axis=1)
+trend_slope = float(np.polyfit(np.arange(len(term_class_means)), term_class_means, 1)[0])
+
+def make_summary():
+    best_subject = students[subjects].mean().idxmax()
+    weakest_subject = students[subjects].mean().idxmin()
+    risk_count = int(students["At Risk"].sum())
+    attendance_corr = students["Attendance"].corr(students["Average"])
+    direction = "improving" if trend_slope > 0.1 else "declining" if trend_slope < -0.1 else "stable"
+    return (
+        f"The class average is {class_average:.1f}/100 with {pass_percentage:.0f}% passing. "
+        f"{best_subject} is the strongest subject ({students[best_subject].mean():.1f}), while "
+        f"{weakest_subject} is the area to review ({students[weakest_subject].mean():.1f}). "
+        f"{risk_count} of {total_students} students meet at least one at-risk rule. "
+        f"Attendance and average marks have a {attendance_corr:+.2f} correlation. "
+        f"The illustrative three-term class trend is {direction} ({trend_slope:+.1f} marks per term)."
+    )
+
+# ==========================================
+# CLASS OVERVIEW
+# ==========================================
 
 st.subheader("📊 Class Overview")
 
-col1, col2, col3, col4 = st.columns(4)
+total_students = len(students)
 
-col1.metric("Total Students", total_students)
-col2.metric("Passed", int(passed))
-col3.metric("Failed", int(failed))
-col4.metric("Pass Percentage", f"{pass_percentage:.1f}%")
+passed = int((students["Result"] == "PASS").sum())
+failed = int((students["Result"] == "FAIL").sum())
 
-st.metric("Class Average", f"{class_average:.2f}/100")
+pass_percentage = passed / total_students * 100
+
+class_average = students["Average"].mean()
+
+attendance_average = students["Attendance"].mean()
+
+attendance_shortage = int(
+    (students["Attendance Status"] == "Shortage").sum()
+)
+
+c1, c2, c3, c4 = st.columns(4)
+
+c1.metric("Total Students", total_students)
+c2.metric("Passed", passed)
+c3.metric("Failed", failed)
+c4.metric("Pass Percentage", f"{pass_percentage:.1f}%")
+
+c5, c6, c7 = st.columns(3)
+
+c5.metric("Class Average", f"{class_average:.2f}/100")
+c6.metric("Average Attendance", f"{attendance_average:.1f}%")
+c7.metric("Attendance Shortage", attendance_shortage)
 
 st.divider()
 
 # ==========================================
-# STUDENT SEARCH AND FILTER
+# TABS
 # ==========================================
 
-st.subheader("🔍 Student Records")
+tab1, tab2, tab3, tab4 = st.tabs([
+    "📈 Analytics",
+    "👤 Student Profiles",
+    "📋 Student Records",
+    "📥 Reports"
+])
 
-search = st.text_input(
-    "Search by student name or USN"
-)
+# ==========================================
+# TAB 1: ANALYTICS
+# ==========================================
 
-status_filter = st.selectbox(
-    "Filter by result",
-    ["All", "PASS", "FAIL"]
-)
+with tab1:
 
-filtered = students.copy()
+    st.subheader("Academic Performance Analytics")
 
-if search:
-    mask = (
-        filtered["Name"].astype(str).str.contains(
-            search, case=False, na=False
+    st.info("AI-generated summary (rule-based, using the current dataset)")
+    st.write(make_summary())
+
+    st.subheader("📐 Class Statistics")
+    stat_left, stat_right = st.columns(2)
+    with stat_left:
+        st.caption("Subject mean and population variance")
+        statistics = pd.DataFrame({
+            "Mean": students[subjects].mean(),
+            "Variance": students[subjects].var(ddof=0),
+        }).round(2)
+        st.dataframe(statistics, use_container_width=True)
+    with stat_right:
+        st.caption("Correlation matrix (marks and attendance)")
+        corr_data = students[subjects + ["Attendance"]].corr().round(2)
+        st.dataframe(corr_data, use_container_width=True)
+
+    st.subheader("📈 Subject and Class Trends")
+    st.caption("Illustrative synthetic trend: the uploaded CSV has no term history. Earlier terms are generated from current marks with fixed offsets.")
+    trend_left, trend_right = st.columns(2)
+    with trend_left:
+        trend_long = term_subject_means.rename_axis("Term").reset_index().melt(id_vars="Term", var_name="Subject", value_name="Mean marks")
+        st.plotly_chart(px.line(trend_long, x="Term", y="Mean marks", color="Subject", markers=True, title="Subject-wise mean across terms"), use_container_width=True)
+    with trend_right:
+        trend_frame = term_class_means.rename("Class average").reset_index()
+        trend_frame["Linear trend"] = np.polyval(np.polyfit(np.arange(len(trend_frame)), trend_frame["Class average"], 1), np.arange(len(trend_frame)))
+        trend_plot = go.Figure()
+        trend_plot.add_trace(go.Scatter(x=trend_frame["Term"], y=trend_frame["Class average"], mode="lines+markers", name="Class average"))
+        trend_plot.add_trace(go.Scatter(x=trend_frame["Term"], y=trend_frame["Linear trend"], mode="lines", name="Linear trend", line={"dash": "dash"}))
+        trend_plot.update_layout(title="Overall class performance trend", yaxis_title="Mean marks", yaxis_range=[0, 100])
+        st.plotly_chart(trend_plot, use_container_width=True)
+
+    st.subheader("🚩 At-risk students")
+    at_risk = students[students["At Risk"]]
+    if at_risk.empty:
+        st.success("No students meet the current at-risk rules.")
+    else:
+        st.dataframe(at_risk[["Name", "USN", "Average", "Attendance", "Risk Reasons"]], use_container_width=True, hide_index=True)
+
+    left, right = st.columns(2)
+
+    # SUBJECT AVERAGES
+
+    subject_average = students[subjects].mean().reset_index()
+
+    subject_average.columns = ["Subject", "Average"]
+
+    with left:
+
+        fig = px.bar(
+            subject_average,
+            x="Subject",
+            y="Average",
+            color="Average",
+            color_continuous_scale="Blues",
+            title="Subject-wise Average Marks",
+            text_auto=".1f"
         )
-        |
-        filtered["USN"].astype(str).str.contains(
-            search, case=False, na=False
+
+        fig.update_layout(
+            yaxis_range=[0, 100],
+            showlegend=False
+        )
+
+        st.plotly_chart(fig, use_container_width=True)
+
+    # PASS FAIL DISTRIBUTION
+
+    with right:
+
+        result_counts = (
+            students["Result"]
+            .value_counts()
+            .reset_index()
+        )
+
+        result_counts.columns = ["Result", "Count"]
+
+        fig = px.pie(
+            result_counts,
+            names="Result",
+            values="Count",
+            hole=0.55,
+            title="Pass / Fail Distribution"
+        )
+
+        st.plotly_chart(fig, use_container_width=True)
+
+    st.divider()
+
+    # TOP STUDENTS
+
+    st.subheader("🏆 Top Performing Students")
+
+    top_students = students.nlargest(10, "Total").sort_values(
+        "Total",
+        ascending=True
+    )
+
+    fig = px.bar(
+        top_students,
+        x="Total",
+        y="Name",
+        orientation="h",
+        color="Average",
+        color_continuous_scale="Viridis",
+        title="Student Rankings",
+        hover_data=["USN", "Average", "Result"]
+    )
+
+    fig.update_layout(
+        xaxis_range=[0, 500]
+    )
+
+    st.plotly_chart(fig, use_container_width=True)
+
+    st.divider()
+
+    # ATTENDANCE ANALYTICS
+
+    st.subheader("📅 Attendance Analytics")
+
+    left, right = st.columns(2)
+
+    with left:
+
+        attendance_data = students.copy()
+
+        attendance_data["Status"] = attendance_data[
+            "Attendance Status"
+        ]
+
+        fig = px.bar(
+            attendance_data.sort_values("Attendance"),
+            x="Name",
+            y="Attendance",
+            color="Status",
+            color_discrete_map={
+                "Eligible": "#16A34A",
+                "Shortage": "#DC2626"
+            },
+            title="Student Attendance Percentage",
+            hover_data=["USN"]
+        )
+
+        fig.add_hline(
+            y=attendance_threshold,
+            line_dash="dash",
+            annotation_text="Minimum requirement"
+        )
+
+        fig.update_layout(
+            yaxis_range=[0, 100]
+        )
+
+        st.plotly_chart(fig, use_container_width=True)
+
+    with right:
+
+        attendance_counts = students[
+            "Attendance Status"
+        ].value_counts().reset_index()
+
+        attendance_counts.columns = ["Status", "Students"]
+
+        fig = px.pie(
+            attendance_counts,
+            names="Status",
+            values="Students",
+            hole=0.55,
+            title="Attendance Eligibility"
+        )
+
+        st.plotly_chart(fig, use_container_width=True)
+
+    # ACADEMIC VS ATTENDANCE
+
+    st.subheader("Academic Performance vs Attendance")
+
+    fig = px.scatter(
+        students,
+        x="Attendance",
+        y="Average",
+        size="Total",
+        color="Result",
+        hover_name="Name",
+        hover_data=["USN", "Rank"],
+        title="Attendance vs Academic Average"
+    )
+
+    fig.update_layout(
+        xaxis_range=[0, 100],
+        yaxis_range=[0, 100]
+    )
+
+    st.plotly_chart(fig, use_container_width=True)
+
+
+# ==========================================
+# TAB 2: INDIVIDUAL STUDENT PROFILES
+# ==========================================
+
+with tab2:
+
+    st.subheader("👤 Individual Student Profile")
+
+    selected_usn = st.selectbox(
+        "Select student by USN",
+        students["USN"].tolist(),
+        format_func=lambda usn: (
+            f"{students.loc[students['USN'] == usn, 'Name'].iloc[0]}"
+            f" — {usn}"
         )
     )
 
-    filtered = filtered[mask]
+    student = students[
+        students["USN"] == selected_usn
+    ].iloc[0]
 
-if status_filter != "All":
-    filtered = filtered[
-        filtered["Result"] == status_filter
-    ]
+    st.markdown(
+        f"### {student['Name']}"
+    )
 
-st.dataframe(
-    filtered[
-        ["Rank", "Name", "USN", "Total", "Average", "Result"]
-    ],
-    use_container_width=True,
-    hide_index=True
-)
+    st.caption(f"Student USN: {student['USN']}")
+
+    p1, p2, p3, p4 = st.columns(4)
+
+    p1.metric("Total Marks", f"{student['Total']}/500")
+    p2.metric("Average", f"{student['Average']}%")
+    p3.metric("Class Rank", int(student["Rank"]))
+    p4.metric("Attendance", f"{student['Attendance']}%")
+
+    if student["Result"] == "PASS":
+        st.success("Academic Result: PASS")
+    else:
+        st.error("Academic Result: FAIL")
+
+    if student["Attendance"] >= attendance_threshold:
+        st.success("Attendance: Eligible")
+    else:
+        st.warning(
+            f"Attendance Shortage: "
+            f"{attendance_threshold - student['Attendance']:.1f} "
+            "percentage points below the requirement."
+        )
+
+    st.divider()
+
+    st.subheader("Subject-wise Performance")
+
+    profile_marks = pd.DataFrame({
+        "Subject": subjects,
+        "Marks": [student[s] for s in subjects]
+    })
+
+    fig = px.bar(
+        profile_marks,
+        x="Subject",
+        y="Marks",
+        color="Marks",
+        color_continuous_scale="Blues",
+        text_auto=True,
+        title=f"{student['Name']}'s Subject Performance"
+    )
+
+    fig.update_layout(
+        yaxis_range=[0, 100],
+        showlegend=False
+    )
+
+    st.plotly_chart(fig, use_container_width=True)
+
+    st.subheader("Attendance Overview")
+
+    attendance_fig = go.Figure(
+        go.Indicator(
+            mode="gauge+number",
+            value=float(student["Attendance"]),
+            number={"suffix": "%"},
+            title={"text": "Attendance Percentage"},
+            gauge={
+                "axis": {"range": [0, 100]},
+                "threshold": {
+                    "line": {"color": "red", "width": 4},
+                    "value": attendance_threshold
+                }
+            }
+        )
+    )
+
+    st.plotly_chart(
+        attendance_fig,
+        use_container_width=True
+    )
+
+    st.subheader("Complete Student Record")
+
+    st.dataframe(
+        student.to_frame("Value"),
+        use_container_width=True
+    )
+
 
 # ==========================================
-# INDIVIDUAL STUDENT DETAILS
+# TAB 3: STUDENT RECORDS
+# ==========================================
+
+with tab3:
+
+    st.subheader("📋 Student Database")
+
+    search = st.text_input(
+        "Search by student name or USN"
+    )
+
+    result_filter = st.selectbox(
+        "Academic result",
+        ["All", "PASS", "FAIL"]
+    )
+
+    attendance_filter = st.selectbox(
+        "Attendance status",
+        ["All", "Eligible", "Shortage"]
+    )
+
+    filtered = students.copy()
+
+    if search:
+
+        mask = (
+            filtered["Name"].str.contains(
+                search,
+                case=False,
+                na=False
+            )
+            |
+            filtered["USN"].str.contains(
+                search,
+                case=False,
+                na=False
+            )
+        )
+
+        filtered = filtered[mask]
+
+    if result_filter != "All":
+        filtered = filtered[
+            filtered["Result"] == result_filter
+        ]
+
+    if attendance_filter != "All":
+        filtered = filtered[
+            filtered["Attendance Status"] == attendance_filter
+        ]
+
+    st.dataframe(
+        filtered[
+            [
+                "Rank",
+                "Name",
+                "USN",
+                "Total",
+                "Average",
+                "Result",
+                "Attendance",
+                "Attendance Status"
+                , "At Risk", "Risk Reasons"
+            ]
+        ],
+        use_container_width=True,
+        hide_index=True
+    )
+
+    st.caption(
+        f"Showing {len(filtered)} of {total_students} students."
+    )
+
+
+# ==========================================
+# TAB 4: REPORT DOWNLOAD
+# ==========================================
+
+with tab4:
+
+    st.subheader("📥 Download Reports")
+
+    st.write(
+        "Export the complete academic and attendance report."
+    )
+
+    st.subheader("AI-generated class summary")
+    st.write(make_summary())
+
+    csv_data = students.to_csv(
+        index=False
+    ).encode("utf-8")
+
+    st.download_button(
+        label="Download Complete Student Report",
+        data=csv_data,
+        file_name="student_performance_report.csv",
+        mime="text/csv",
+        use_container_width=True
+    )
+
+    st.write(
+        "The report includes marks, averages, ranks, "
+        "academic results and attendance status."
+    )
+
+# ==========================================
+# FOOTER
 # ==========================================
 
 st.divider()
-st.subheader("👤 Individual Student Analysis")
-
-student_names = students["Name"].astype(str).tolist()
-
-selected_student = st.selectbox(
-    "Select a student",
-    student_names
-)
-
-student = students[
-    students["Name"].astype(str) == selected_student
-].iloc[0]
-
-a, b, c = st.columns(3)
-
-a.metric("Total Marks", int(student["Total"]))
-b.metric("Average Marks", student["Average"])
-c.metric("Class Rank", int(student["Rank"]))
-
-st.write("### Subject-wise Marks")
-
-student_marks = student[subjects]
-
-st.bar_chart(student_marks)
-
-# ==========================================
-# CLASS PERFORMANCE ANALYSIS
-# ==========================================
-
-st.divider()
-st.subheader("📈 Class Performance Analysis")
-
-left, right = st.columns(2)
-
-with left:
-    st.write("**Subject-wise Class Average**")
-
-    subject_average = students[subjects].mean()
-
-    st.bar_chart(subject_average)
-
-with right:
-    st.write("**Student Average Comparison**")
-
-    chart_data = students.set_index("Name")["Average"]
-
-    st.bar_chart(chart_data)
-
-# ==========================================
-# PASS / FAIL DISTRIBUTION
-# ==========================================
-
-st.divider()
-st.subheader("📋 Result Distribution")
-
-result_counts = students["Result"].value_counts()
-
-st.bar_chart(result_counts)
-
-# ==========================================
-# TOPPER
-# ==========================================
-
-st.divider()
-st.subheader("🏆 Class Topper")
-
-topper = students.loc[students["Total"].idxmax()]
-
-st.success(
-    f"Congratulations {topper['Name']}! "
-    f"Total: {topper['Total']}/500 | "
-    f"Average: {topper['Average']}%"
-)
-
-# ==========================================
-# DOWNLOAD ANALYSIS
-# ==========================================
-
-st.divider()
-st.subheader("📥 Export Results")
-
-csv_data = students.to_csv(index=False).encode("utf-8")
-
-st.download_button(
-    label="Download Complete Student Report",
-    data=csv_data,
-    file_name="student_performance_report.csv",
-    mime="text/csv"
-)
 
 st.caption(
-    "Student Performance Analyzer | Built with Python, "
-    "Pandas and Streamlit"
+    "Student Performance Analyzer v3.0 | "
+    "Built with Python, Pandas, Streamlit and Plotly"
 )

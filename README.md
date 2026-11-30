@@ -1,7 +1,7 @@
 
 # Student Performance Analyzer
 
-A Python-based application that analyzes student academic performance using Pandas and Matplotlib.
+A Streamlit dashboard that analyzes student marks and attendance, highlights students who may need support, and creates a readable class summary.
 
 ## Features
 
@@ -11,6 +11,10 @@ A Python-based application that analyzes student academic performance using Pand
 - Calculate subject-wise averages.
 - Rank students.
 - Generate performance visualization charts.
+- Show subject means, population variances, and correlations between subjects and attendance.
+- Flag at-risk students using visible rules: average below 50, any subject below 40, or attendance below the configured threshold.
+- Display subject-wise and overall linear trend charts. Since the sample CSV has no term history, the trend is explicitly labelled illustrative and generated from current marks.
+- Generate a rule-based, AI-style narrative summary from the loaded dataset; no external AI service is required.
 
 ## Technologies Used
 
@@ -35,17 +39,19 @@ Install dependencies:
 pip install -r requirements.txt
 ```
 
-## Run the Project
+## Run the Dashboard
 
 ```bash
-python main.py
+streamlit run app.py
 ```
+
+The dashboard uses `students.csv` by default. Upload a replacement CSV with `Name`, `USN`, the five subject columns (`Maths`, `Python`, `DSD`, `CO`, `English`) and `Attendance` to analyze another class.
+
+The command-line report and chart generator is also available with `python main.py`.
 
 ## Visualizations
 
-The application generates:
-- Student performance comparison.
-- Subject-wise average marks.
+The dashboard displays subject averages, student rankings, attendance, correlation and trend charts, and risk indicators.
 
 ## Author
 
