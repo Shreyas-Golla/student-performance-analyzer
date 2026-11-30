@@ -14,7 +14,11 @@ The dashboard uses a light theme with blue accents for navigation and passing re
 - Rank students.
 - Generate performance visualization charts.
 - Show subject means, population variances, and correlations between subjects and attendance.
-- Flag at-risk students using visible rules: average below 50, any subject below 40, or attendance below the configured threshold.
+- Flag at-risk students using the configurable average cutoff, optional failed-subject rule (below 40), and attendance threshold.
+- Let instructors adjust the at-risk average cutoff and choose whether a failed subject flags a student.
+- Filter analytics by selected students and subjects. Add an optional `Group` column to compare cohorts.
+- Summarize strongest and lowest subjects, configured risk counts, class trend, and students with declining term averages.
+- Export a formatted PDF report with class metrics, subject chart and statistics, trend chart when available, risk rules, and flagged students.
 - Display subject-wise and overall linear trend charts from actual term history when a `Term` column is supplied. The sample CSV remains a single snapshot, so the dashboard asks for term history instead of inventing earlier results.
 - Generate a rule-based, AI-style narrative summary from the loaded dataset; no external AI service is required.
 
@@ -29,6 +33,8 @@ The dashboard uses a light theme with blue accents for navigation and passing re
 
 student-performance-analyzer/
 - main.py
+- app.py
+- pdf_report.py
 - students.csv
 - requirements.txt
 - charts/
@@ -47,7 +53,7 @@ pip install -r requirements.txt
 streamlit run app.py
 ```
 
-The dashboard uses `students.csv` by default. Upload a replacement CSV with `Name`, `USN`, the five subject columns (`Maths`, `Python`, `DSD`, `CO`, `English`) and `Attendance` to analyze another class. To show real trends, add a `Term` column and provide one row per student per term, ordered oldest to newest. The dashboard uses each student's latest row for the current overview and risk indicators.
+The dashboard uses `students.csv` by default. Upload a replacement CSV with `Name`, `USN`, the five subject columns (`Maths`, `Python`, `DSD`, `CO`, `English`) and `Attendance` to analyze another class. Add an optional `Group` column to filter cohorts. To show real trends, add a `Term` column and provide one row per student per term, ordered oldest to newest. The dashboard uses each student's latest row for the current overview and risk indicators.
 
 Example term-history CSV:
 

@@ -4,6 +4,7 @@ import pandas as pd
 import plotly.express as px
 import plotly.graph_objects as go
 import numpy as np
+from pdf_report import build_pdf_report
 
 # ==========================================
 # PAGE CONFIGURATION
@@ -109,6 +110,20 @@ attendance_threshold = st.sidebar.slider(
     min_value=50,
     max_value=100,
     value=75
+)
+
+risk_average_threshold = st.sidebar.slider(
+    "At-risk average cutoff",
+    min_value=0,
+    max_value=100,
+    value=50,
+    help="The default 50% is an early-warning heuristic; adjust it to your institution's criteria."
+)
+
+flag_failed_subject = st.sidebar.toggle(
+    "Flag any failed subject",
+    value=True,
+    help="A mark below 40 in any subject adds an at-risk indicator, matching the dashboard pass mark."
 )
 
 # ==========================================
@@ -246,14 +261,14 @@ students["Attendance Status"] = students["Attendance"].apply(
 # Risk combines low marks, a failing subject, and attendance below the
 # configured requirement. The labels are transparent rules, not predictions.
 students["At Risk"] = (
-    (students["Average"] < 50)
-    | (~students[subjects].ge(40).all(axis=1))
+    (students["Average"] < risk_average_threshold)
+    | (flag_failed_subject & ~students[subjects].ge(40).all(axis=1))
     | (students["Attendance"] < attendance_threshold)
 )
 students["Risk Reasons"] = students.apply(
     lambda row: ", ".join(
-        (["average below 50"] if row["Average"] < 50 else [])
-        + (["failed subject"] if not row[subjects].ge(40).all() else [])
+        ([f"average below {risk_average_threshold:g}"] if row["Average"] < risk_average_threshold else [])
+        + (["failed subject"] if flag_failed_subject and not row[subjects].ge(40).all() else [])
         + (["low attendance"] if row["Attendance"] < attendance_threshold else [])
     ) or "No current indicators",
     axis=1
@@ -277,17 +292,37 @@ def make_summary():
     weakest_subject = students[subjects].mean().idxmin()
     risk_count = int(students["At Risk"].sum())
     attendance_corr = students["Attendance"].corr(students["Average"])
-    trend_note = "No term history is available, so a real trend cannot be calculated."
+    support_subjects = [
+        f"{subject} ({students[subject].mean():.1f})"
+        for subject in students[subjects].mean().sort_values().index
+        if students[subject].mean() < 60
+    ]
+    attention_note = (
+        "Subjects below 60: " + ", ".join(support_subjects) + "."
+        if support_subjects else
+        f"No subject average is below 60; {weakest_subject} is the lowest relative area."
+    )
+    declining = declining_students
+    declining_names = ", ".join(declining[:5])
+    if len(declining) > 5:
+        declining_names += f" and {len(declining) - 5} more"
+    declining_note = (
+        "Declining results are not available without at least two terms of history."
+        if not has_term_history or len(term_order) < 2 else
+        ("Declining students: " + declining_names + ".") if declining else
+        "No students show a declining average across their available terms."
+    )
+    trend_note = "At least two terms of history are needed to calculate a real trend."
     if trend_slope is not None:
         direction = "improving" if trend_slope > 0.1 else "declining" if trend_slope < -0.1 else "stable"
         trend_note = f"Across {len(term_class_means)} terms, the class trend is {direction} ({trend_slope:+.1f} marks per term)."
     return (
         f"The class average is {class_average:.1f}/100 with {pass_percentage:.0f}% passing. "
         f"{best_subject} is the strongest subject ({students[best_subject].mean():.1f}), while "
-        f"{weakest_subject} is the area to review ({students[weakest_subject].mean():.1f}). "
+        f"{attention_note} "
         f"{risk_count} of {total_students} students meet at least one at-risk rule. "
         f"Attendance and average marks have a {attendance_corr:+.2f} correlation. "
-        f"{trend_note}"
+        f"{trend_note} {declining_note}"
     )
 
 # ==========================================
@@ -304,6 +339,20 @@ failed = int((students["Result"] == "FAIL").sum())
 pass_percentage = passed / total_students * 100
 
 class_average = students["Average"].mean()
+
+declining_students = []
+if has_term_history and len(term_order) >= 2:
+    history["Average"] = history[subjects].mean(axis=1)
+    for usn, student_history in history.groupby("USN"):
+        student_history = student_history.copy()
+        student_history["_term_position"] = student_history["Term"].map(term_positions)
+        student_history = student_history.sort_values("_term_position")
+        if len(student_history) >= 2:
+            slope = np.polyfit(
+                student_history["_term_position"], student_history["Average"], 1
+            )[0]
+            if slope < -0.1:
+                declining.append(str(student_history["Name"].iloc[-1]))
 
 attendance_average = students["Attendance"].mean()
 
@@ -345,6 +394,36 @@ with tab1:
 
     st.subheader("Academic Performance Analytics")
 
+    filter_cols = st.columns(3)
+    with filter_cols[0]:
+        selected_usns = st.multiselect(
+            "Students",
+            students["USN"].tolist(),
+            default=students["USN"].tolist(),
+            format_func=lambda usn: f"{students.loc[students['USN'] == usn, 'Name'].iloc[0]} ({usn})"
+        )
+    with filter_cols[1]:
+        selected_subjects = st.multiselect("Subjects", subjects, default=subjects)
+    selected_groups = None
+    if "Group" in students.columns:
+        with filter_cols[2]:
+            group_options = sorted(students["Group"].dropna().astype(str).unique().tolist())
+            selected_groups = st.multiselect("Groups", group_options, default=group_options)
+
+    chart_students = students[students["USN"].isin(selected_usns)].copy()
+    if selected_groups is not None:
+        chart_students = chart_students[
+            chart_students["Group"].astype(str).isin(selected_groups)
+        ]
+    chart_subjects = selected_subjects
+    if chart_students.empty:
+        st.warning("No students match the selected filters; showing the full class instead.")
+        chart_students = students.copy()
+    if not chart_subjects:
+        st.warning("Choose at least one subject to show subject analytics.")
+        chart_subjects = subjects
+    st.caption("Chart filters apply to the analytics below. The narrative summary describes the full dataset.")
+
     st.info("AI-generated summary (rule-based, using the current dataset)")
     st.write(make_summary())
 
@@ -353,13 +432,13 @@ with tab1:
     with stat_left:
         st.caption("Subject mean and population variance")
         statistics = pd.DataFrame({
-            "Mean": students[subjects].mean(),
-            "Variance": students[subjects].var(ddof=0),
+            "Mean": chart_students[chart_subjects].mean(),
+            "Variance": chart_students[chart_subjects].var(ddof=0),
         }).round(2)
         st.dataframe(statistics, use_container_width=True)
     with stat_right:
         st.caption("Correlation matrix (marks and attendance)")
-        corr_data = students[subjects + ["Attendance"]].corr().round(2)
+        corr_data = chart_students[chart_subjects + ["Attendance"]].corr().round(2)
         st.dataframe(corr_data, use_container_width=True)
 
     st.subheader("📈 Subject and Class Trends")
@@ -369,10 +448,13 @@ with tab1:
         st.caption("Trends use actual marks from the uploaded Term column. The latest row for each student is used for the overview and risk indicators.")
         trend_left, trend_right = st.columns(2)
         with trend_left:
-            trend_long = term_subject_means.rename_axis("Term").reset_index().melt(id_vars="Term", var_name="Subject", value_name="Mean marks")
+            filtered_history = history[history["USN"].isin(chart_students["USN"])].copy()
+            filtered_term_means = filtered_history.groupby("Term", sort=False)[chart_subjects].mean().reindex(term_order)
+            filtered_term_class_means = filtered_term_means.mean(axis=1)
+            trend_long = filtered_term_means.rename_axis("Term").reset_index().melt(id_vars="Term", var_name="Subject", value_name="Mean marks")
             st.plotly_chart(px.line(trend_long, x="Term", y="Mean marks", color="Subject", markers=True, title="Subject-wise mean across terms"), use_container_width=True)
         with trend_right:
-            trend_frame = term_class_means.rename("Class average").reset_index()
+            trend_frame = filtered_term_class_means.rename("Class average").reset_index()
             trend_frame["Linear trend"] = np.polyval(np.polyfit(np.arange(len(trend_frame)), trend_frame["Class average"], 1), np.arange(len(trend_frame)))
             trend_plot = go.Figure()
             trend_plot.add_trace(go.Scatter(x=trend_frame["Term"], y=trend_frame["Class average"], mode="lines+markers", name="Class average"))
@@ -381,7 +463,7 @@ with tab1:
             st.plotly_chart(trend_plot, use_container_width=True)
 
     st.subheader("🚩 At-risk students")
-    at_risk = students[students["At Risk"]]
+    at_risk = chart_students[chart_students["At Risk"]]
     if at_risk.empty:
         st.success("No students meet the current at-risk rules.")
     else:
@@ -392,7 +474,7 @@ with tab1:
 
     # SUBJECT AVERAGES
 
-    subject_average = students[subjects].mean().reset_index()
+    subject_average = chart_students[chart_subjects].mean().reset_index()
 
     subject_average.columns = ["Subject", "Average"]
 
@@ -420,7 +502,7 @@ with tab1:
     with right:
 
         result_counts = (
-            students["Result"]
+            chart_students["Result"]
             .value_counts()
             .reset_index()
         )
@@ -445,7 +527,7 @@ with tab1:
 
     st.subheader("🏆 Top Performing Students")
 
-    top_students = students.nlargest(10, "Total").sort_values(
+    top_students = chart_students.nlargest(10, "Total").sort_values(
         "Total",
         ascending=True
     )
@@ -477,7 +559,7 @@ with tab1:
 
     with left:
 
-        attendance_data = students.copy()
+        attendance_data = chart_students.copy()
 
         attendance_data["Status"] = attendance_data[
             "Attendance Status"
@@ -510,7 +592,7 @@ with tab1:
 
     with right:
 
-        attendance_counts = students[
+        attendance_counts = chart_students[
             "Attendance Status"
         ].value_counts().reset_index()
 
@@ -531,7 +613,7 @@ with tab1:
     st.subheader("Academic Performance vs Attendance")
 
     fig = px.scatter(
-        students,
+        chart_students,
         x="Attendance",
         y="Average",
         size="Total",
@@ -744,6 +826,45 @@ with tab4:
 
     st.subheader("AI-generated class summary")
     st.write(make_summary())
+
+    pdf_subject_stats = [
+        (subject, float(students[subject].mean()), float(students[subject].var(ddof=0)))
+        for subject in subjects
+    ]
+    pdf_risk_rows = [
+        (row["Name"], row["USN"], f"{row['Average']:.1f}%", f"{row['Attendance']:.1f}%", row["Risk Reasons"])
+        for _, row in students[students["At Risk"]].iterrows()
+    ]
+    pdf_metrics = [
+        ("Students", str(total_students)),
+        ("Class average", f"{class_average:.1f}/100"),
+        ("Pass rate", f"{pass_percentage:.1f}%"),
+        ("At risk", str(int(students["At Risk"].sum()))),
+    ]
+    pdf_trend_points = (
+        list(zip(term_class_means.index.tolist(), term_class_means.tolist()))
+        if trend_slope is not None else None
+    )
+    pdf_risk_rules = (
+        f"Flag when average is below {risk_average_threshold:g}; "
+        f"failed subject rule is {'on' if flag_failed_subject else 'off'} "
+        f"(a subject mark below 40); attendance below {attendance_threshold}% also flags a student."
+    )
+    pdf_data = build_pdf_report(
+        summary=make_summary(),
+        metrics=pdf_metrics,
+        subject_stats=pdf_subject_stats,
+        risk_rows=pdf_risk_rows,
+        risk_rules=pdf_risk_rules,
+        trend_points=pdf_trend_points,
+    )
+    st.download_button(
+        label="Download polished PDF report",
+        data=pdf_data,
+        file_name="student_performance_report.pdf",
+        mime="application/pdf",
+        use_container_width=True,
+    )
 
     csv_data = students.to_csv(
         index=False
