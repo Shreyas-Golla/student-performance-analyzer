@@ -140,27 +140,47 @@ if students[["Name", "USN"]].eq("").any().any():
     st.error("Student names and USNs cannot be empty.")
     st.stop()
 
-if students["USN"].duplicated().any():
-    st.error("Duplicate USNs detected. Each student must have a unique USN.")
-    st.stop()
+has_term_history = "Term" in students.columns
+if has_term_history:
+    students["Term"] = students["Term"].astype(str).str.strip()
+    if students["Term"].eq("").any():
+        st.error("Term values cannot be empty.")
+        st.stop()
+    if students.duplicated(["USN", "Term"]).any():
+        st.error("Each student can have only one row per term. Duplicate USN and Term found.")
+        st.stop()
+    term_order = students["Term"].drop_duplicates().tolist()
+    term_positions = {term: position for position, term in enumerate(term_order)}
+    students["_term_order"] = students["Term"].map(term_positions)
+    students = students.sort_values(["USN", "_term_order"], kind="stable")
+    history = students.copy()
+    students = students.groupby("USN", sort=False, as_index=False).tail(1).copy()
+    students = students.drop(columns="_term_order")
+else:
+    if students["USN"].duplicated().any():
+        st.error("Duplicate USNs detected. Add a Term column to analyze multiple records per student.")
+        st.stop()
+    history = students.copy()
+    term_order = []
 
 for column in subjects + ["Attendance"]:
     students[column] = pd.to_numeric(
         students[column],
         errors="coerce"
     )
+    history[column] = pd.to_numeric(history[column], errors="coerce")
 
-if students[subjects + ["Attendance"]].isna().any().any():
+if history[subjects + ["Attendance"]].isna().any().any():
     st.error("Invalid or missing numeric values found in marks or attendance.")
     st.stop()
 
-if not students[subjects].apply(
+if not history[subjects].apply(
     lambda col: col.between(0, 100).all()
 ).all():
     st.error("Subject marks must be between 0 and 100.")
     st.stop()
 
-if not students["Attendance"].between(0, 100).all():
+if not history["Attendance"].between(0, 100).all():
     st.error("Attendance must be between 0 and 100.")
     st.stop()
 
@@ -208,33 +228,35 @@ students["Risk Reasons"] = students.apply(
     axis=1
 )
 
-# The CSV contains one snapshot, so create a clearly labelled illustrative
-# three-term trend around the current results rather than implying real history.
-trend_offsets = [-8, -4, 0]
-trend_rows = []
-for term_number, offset in enumerate(trend_offsets, start=1):
-    frame = students[["Name", *subjects]].copy()
-    frame[subjects] = (frame[subjects] + offset).clip(0, 100)
-    frame["Term"] = f"Term {term_number}"
-    trend_rows.append(frame)
-trend_data = pd.concat(trend_rows, ignore_index=True)
-term_subject_means = trend_data.groupby("Term", sort=False)[subjects].mean()
-term_class_means = trend_data.groupby("Term", sort=False)[subjects].mean().mean(axis=1)
-trend_slope = float(np.polyfit(np.arange(len(term_class_means)), term_class_means, 1)[0])
+if has_term_history:
+    history["Average"] = history[subjects].mean(axis=1)
+    term_subject_means = history.groupby("Term", sort=False)[subjects].mean().reindex(term_order)
+    term_class_means = term_subject_means.mean(axis=1)
+    trend_slope = (
+        float(np.polyfit(np.arange(len(term_class_means)), term_class_means, 1)[0])
+        if len(term_class_means) >= 2 else None
+    )
+else:
+    term_subject_means = pd.DataFrame()
+    term_class_means = pd.Series(dtype=float)
+    trend_slope = None
 
 def make_summary():
     best_subject = students[subjects].mean().idxmax()
     weakest_subject = students[subjects].mean().idxmin()
     risk_count = int(students["At Risk"].sum())
     attendance_corr = students["Attendance"].corr(students["Average"])
-    direction = "improving" if trend_slope > 0.1 else "declining" if trend_slope < -0.1 else "stable"
+    trend_note = "No term history is available, so a real trend cannot be calculated."
+    if trend_slope is not None:
+        direction = "improving" if trend_slope > 0.1 else "declining" if trend_slope < -0.1 else "stable"
+        trend_note = f"Across {len(term_class_means)} terms, the class trend is {direction} ({trend_slope:+.1f} marks per term)."
     return (
         f"The class average is {class_average:.1f}/100 with {pass_percentage:.0f}% passing. "
         f"{best_subject} is the strongest subject ({students[best_subject].mean():.1f}), while "
         f"{weakest_subject} is the area to review ({students[weakest_subject].mean():.1f}). "
         f"{risk_count} of {total_students} students meet at least one at-risk rule. "
         f"Attendance and average marks have a {attendance_corr:+.2f} correlation. "
-        f"The illustrative three-term class trend is {direction} ({trend_slope:+.1f} marks per term)."
+        f"{trend_note}"
     )
 
 # ==========================================
@@ -310,19 +332,22 @@ with tab1:
         st.dataframe(corr_data, use_container_width=True)
 
     st.subheader("📈 Subject and Class Trends")
-    st.caption("Illustrative synthetic trend: the uploaded CSV has no term history. Earlier terms are generated from current marks with fixed offsets.")
-    trend_left, trend_right = st.columns(2)
-    with trend_left:
-        trend_long = term_subject_means.rename_axis("Term").reset_index().melt(id_vars="Term", var_name="Subject", value_name="Mean marks")
-        st.plotly_chart(px.line(trend_long, x="Term", y="Mean marks", color="Subject", markers=True, title="Subject-wise mean across terms"), use_container_width=True)
-    with trend_right:
-        trend_frame = term_class_means.rename("Class average").reset_index()
-        trend_frame["Linear trend"] = np.polyval(np.polyfit(np.arange(len(trend_frame)), trend_frame["Class average"], 1), np.arange(len(trend_frame)))
-        trend_plot = go.Figure()
-        trend_plot.add_trace(go.Scatter(x=trend_frame["Term"], y=trend_frame["Class average"], mode="lines+markers", name="Class average"))
-        trend_plot.add_trace(go.Scatter(x=trend_frame["Term"], y=trend_frame["Linear trend"], mode="lines", name="Linear trend", line={"dash": "dash"}))
-        trend_plot.update_layout(title="Overall class performance trend", yaxis_title="Mean marks", yaxis_range=[0, 100])
-        st.plotly_chart(trend_plot, use_container_width=True)
+    if trend_slope is None:
+        st.info("Upload term history to view real trends. Include a Term column and one row per student per term; no synthetic trend is shown.")
+    else:
+        st.caption("Trends use actual marks from the uploaded Term column. The latest row for each student is used for the overview and risk indicators.")
+        trend_left, trend_right = st.columns(2)
+        with trend_left:
+            trend_long = term_subject_means.rename_axis("Term").reset_index().melt(id_vars="Term", var_name="Subject", value_name="Mean marks")
+            st.plotly_chart(px.line(trend_long, x="Term", y="Mean marks", color="Subject", markers=True, title="Subject-wise mean across terms"), use_container_width=True)
+        with trend_right:
+            trend_frame = term_class_means.rename("Class average").reset_index()
+            trend_frame["Linear trend"] = np.polyval(np.polyfit(np.arange(len(trend_frame)), trend_frame["Class average"], 1), np.arange(len(trend_frame)))
+            trend_plot = go.Figure()
+            trend_plot.add_trace(go.Scatter(x=trend_frame["Term"], y=trend_frame["Class average"], mode="lines+markers", name="Class average"))
+            trend_plot.add_trace(go.Scatter(x=trend_frame["Term"], y=trend_frame["Linear trend"], mode="lines", name="Linear trend", line={"dash": "dash"}))
+            trend_plot.update_layout(title="Overall class performance trend", yaxis_title="Mean marks", yaxis_range=[0, 100])
+            st.plotly_chart(trend_plot, use_container_width=True)
 
     st.subheader("🚩 At-risk students")
     at_risk = students[students["At Risk"]]
